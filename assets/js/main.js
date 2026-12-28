@@ -238,7 +238,7 @@
 
     var ctrl = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, CFG.crm.timeoutMs || 12000);
-    var headers = { "Content-Type": "application/json" };
+    var headers = { "Content-Type": "text/plain;charset=utf-8" }; /* simple request: Apps Script مابيردّش على preflight */
     if (CFG.crm.apiKey) headers["X-Api-Key"] = CFG.crm.apiKey;
 
     fetch(CFG.crm.endpoint, {
