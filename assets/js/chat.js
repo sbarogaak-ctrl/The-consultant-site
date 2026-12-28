@@ -129,7 +129,7 @@
   }
 
   /* كلام مش اسم: سؤال، أرقام، أو كلام عن العقار */
-  var NOT_NAME = /(بكام|كام|سعر|اسعار|اسأل|اسال|استفسار|تفاصيل|مش فاهم|مش فاهمه|مش عارف|مش عارفه|مين|ازاي|إزاي|امتي|إمتي|ليه|ليه|عايز اعرف|عايزه اعرف|محتاج اعرف|محتاجه اعرف|وحدات|مشروع|شقه|شاليه|تقسيط|كاش|مقدم|ميزانيه|ميزانية|مساعده|مساعدة|سلام عليكم|السلام عليكم)/;
+  var NOT_NAME = /(بكام|كام|سعر|اسعار|اسأل|اسال|استفسار|تفاصيل|مش فاهم|مش فاهمه|مش عارف|مش عارفه|مين|ازاي|إزاي|امتي|إمتي|ليه|ليه|عايز اعرف|عايزه اعرف|محتاج اعرف|محتاجه اعرف|وحدات|مشروع|شقه|شاليه|تقسيط|كاش|مقدم|ميزانيه|ميزانية|مساعده|مساعدة|سلام عليكم|السلام عليكم|انا|انت|انتي|احنا|هو|هي|مش|ايه|ازيك|عامل ايه)/;
 
   function looksLikeName(raw) {
     var t = String(raw || "").trim();
@@ -143,12 +143,12 @@
     if (words.length > 6) return false;
     /* لازم يكون فيه حرف متحرك واحد على الأقل مش مكرر (مش "هههههه") */
     if (!/[A-Za-z\u0621-\u064A]/.test(t.replace(/(.)\1{2,}/g, "$1"))) return false;
-    /* حروف لاتينية بلا متحرك أو 4 سواكن ورا بعض = كلام عشوائي */
+    /* كلام عشوائي: بلوك متكرر (asdasd / sdfsdf) أو لخبطة كيبورد أو لاتيني بلا متحرك */
+    var lower = t.toLowerCase().replace(/\s+/g, "");
+    if (/^(.{1,4})\1+$/.test(lower)) return false;
+    if (/(asdf|sdfg|dfgh|qwer|wert|zxcv|xcvb|1234|abcd){1}/.test(lower) && lower.length <= 12) return false;
     var latin = t.replace(/[^A-Za-z]/g, "");
-    if (latin.length) {
-      if (!/[aeiouyAEIOUY]/.test(latin)) return false;
-      if (/[bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ]{4,}/.test(latin)) return false;
-    }
+    if (latin.length && !/[aeiouyAEIOUY]/.test(latin)) return false;
     return true;
   }
 
