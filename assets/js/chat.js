@@ -1,0 +1,323 @@
+/* ============================================================
+   The Consultant — شات مساعد التأهيل
+   بيرد على الزائر، يسأل التلات أسئلة، وبيسجّل الليد في نفس
+   شيت الليدز بنفس حقول نموذج الطلب.
+   ============================================================ */
+(function () {
+  var E = window.TC_ENGINE;
+  var CFG = window.TC_CONFIG || {};
+  if (!E || !document.body) return;
+
+  var PHONE_RE = /^01[0125][0-9]{8}$/;
+  var WA = (CFG.whatsapp || "201284974848");
+  var IDLE_MS = 180000;
+
+  var S = {
+    open: false, started: false, stage: "name",
+    name: "", phone: "", nameTries: 0, phoneTries: 0,
+    session: null, posted: false, done: false, typing: false, idleTimer: null
+  };
+
+  /* ---------- build the UI ---------- */
+  var wrap = document.createElement("div");
+  wrap.className = "tc-chat-wrap";
+  wrap.innerHTML =
+    '<section class="tc-chat" id="tcChat" role="dialog" aria-modal="false" aria-labelledby="tcTitle" hidden>' +
+      '<header class="tc-chat-head">' +
+        '<img class="tc-chat-logo" src="assets/img/logo-mark.png" alt="" width="34" height="34">' +
+        '<div class="tc-chat-id"><b id="tcTitle">مساعد المستشار</b><span>رد فوري · استشارة عقارية</span></div>' +
+        '<button type="button" class="tc-chat-close" id="tcClose" aria-label="اقفل الشات">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>' +
+        '</button>' +
+      '</header>' +
+      '<div class="tc-chat-log" id="tcLog" role="log" aria-live="polite" aria-atomic="false"></div>' +
+      '<div class="tc-chat-chips" id="tcChips"></div>' +
+      '<form class="tc-chat-form" id="tcForm" autocomplete="off">' +
+        '<input id="tcInput" type="text" name="m" inputmode="text" placeholder="اكتب رسالتك…" aria-label="رسالتك" maxlength="500">' +
+        '<button type="submit" class="tc-chat-send" aria-label="ابعت">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 20.5 21 12 3 3.5v6.4l12 2.1-12 2.1z"/></svg>' +
+        '</button>' +
+      '</form>' +
+      '<p class="tc-chat-foot">بياناتك بتستخدم للتواصل بخصوص طلبك بس.</p>' +
+    '</section>' +
+    '<button type="button" class="tc-chat-fab" id="tcFab" aria-label="اسأل المستشار" aria-expanded="false">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2Zm3 5h10v2H7V9Zm0 4h7v2H7v-2Z"/></svg>' +
+      '<span>اسأل المستشار</span>' +
+    '</button>';
+  document.body.appendChild(wrap);
+
+  var panel = document.getElementById("tcChat");
+  var log = document.getElementById("tcLog");
+  var chips = document.getElementById("tcChips");
+  var form = document.getElementById("tcForm");
+  var input = document.getElementById("tcInput");
+  var fab = document.getElementById("tcFab");
+  var closeBtn = document.getElementById("tcClose");
+
+  /* ---------- helpers ---------- */
+  function scrollDown() { log.scrollTop = log.scrollHeight; }
+
+  function addMsg(role, text) {
+    var row = document.createElement("div");
+    row.className = "tc-msg tc-" + role;
+    var b = document.createElement("span");
+    b.className = "tc-bubble";
+    b.textContent = text;
+    row.appendChild(b);
+    log.appendChild(row);
+    scrollDown();
+  }
+
+  function typing(on) {
+    S.typing = on;
+    var t = document.getElementById("tcTyping");
+    if (on && !t) {
+      var row = document.createElement("div");
+      row.className = "tc-msg tc-agent";
+      row.id = "tcTyping";
+      row.innerHTML = '<span class="tc-bubble tc-dots"><i></i><i></i><i></i></span>';
+      log.appendChild(row);
+      scrollDown();
+    } else if (!on && t) {
+      t.remove();
+    }
+  }
+
+  function botSay(lines, done) {
+    var list = [].concat(lines).filter(Boolean);
+    var i = 0;
+    (function next() {
+      if (i >= list.length) { if (done) done(); return; }
+      typing(true);
+      setTimeout(function () {
+        typing(false);
+        addMsg("agent", list[i]);
+        i++;
+        setTimeout(next, 220);
+      }, 480);
+    })();
+  }
+
+  function setChips(list) {
+    chips.innerHTML = "";
+    (list || []).forEach(function (label) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "tc-chip";
+      b.textContent = label;
+      b.addEventListener("click", function () { send(label); });
+      chips.appendChild(b);
+    });
+  }
+
+  function normPhone(raw) {
+    var v = String(raw || "").replace(/[\s\-().]/g, "").replace(/[٠-٩]/g, function (d) {
+      return String("٠١٢٣٤٥٦٧٨٩".indexOf(d));
+    });
+    if (v.indexOf("+20") === 0) v = "0" + v.slice(3);
+    else if (v.indexOf("0020") === 0) v = "0" + v.slice(4);
+    else if (v.indexOf("20") === 0 && v.length === 12) v = "0" + v.slice(2);
+    return v;
+  }
+
+  function firstName() { return (S.name || "").split(/\s+/)[0]; }
+
+  function waLink(text) {
+    return "https://wa.me/" + WA + "?text=" + encodeURIComponent(text);
+  }
+
+  /* ---------- lead capture ---------- */
+  function leadPayload(partial) {
+    var a = S.session ? S.session.answers : { areas: [] };
+    var c = S.session && S.session.classification;
+    var budget = a.budgetFrom != null
+      ? (a.budgetFrom === a.budgetTo ? E.money(a.budgetFrom) : E.money(a.budgetFrom) + " - " + E.money(a.budgetTo))
+      : (a.budgetVague ? "غير محددة" : "");
+    var bits = ["شات الموقع"];
+    if (budget) bits.push("الميزانية: " + budget);
+    if (a.payMethod) bits.push("الدفع: " + a.payMethod + (a.downPct ? " · مقدم " + a.downPct + "%" : a.downPayment != null ? " · مقدم " + E.money(a.downPayment) : ""));
+    if (a.timingLabel) bits.push("التوقيت: " + a.timingLabel);
+    if (a.purpose) bits.push("الغرض: " + a.purpose);
+    if (a.areas && a.areas.length) bits.push("مناطق: " + a.areas.join("، "));
+    if (c) bits.push("التقييم: " + c.label + (c.priority ? " · " + c.priority : ""));
+    if (S.session && S.session.handoff) bits.push("تدخل: " + S.session.handoff.reason);
+    if (partial) bits.push("لم يكمل الأسئلة");
+    return {
+      name: S.name,
+      phone: S.phone,
+      area: (a.areas && a.areas[0]) || "",
+      budget: budget,
+      message: bits.join(" · "),
+      source: "site-chat",
+      page: location.href,
+      ts: new Date().toISOString()
+    };
+  }
+
+  function postLead(partial) {
+    if (S.posted || !S.name || !S.phone) return;
+    S.posted = true;
+    var data = leadPayload(partial);
+    var endpoint = CFG.crm && CFG.crm.endpoint;
+    if (!endpoint) { leadFailed(data); return; }
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, (CFG.crm.timeoutMs || 12000));
+    fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(data),
+      signal: ctrl.signal,
+      mode: "cors"
+    }).then(function (res) {
+      clearTimeout(timer);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      S.saved = true;
+      var note = document.getElementById("tcSaved");
+      if (note) { note.textContent = "طلبك وصلنا. المستشار هيكلمك على " + S.phone + " في ساعات العمل (11 ص - 7 م)."; note.className = "tc-chat-saved is-ok"; }
+    }).catch(function () {
+      clearTimeout(timer);
+      leadFailed(data);
+    });
+  }
+
+  function leadFailed(data) {
+    var note = document.getElementById("tcSaved");
+    var text = "طلب استشارة من الموقع\nالاسم: " + data.name + "\nالموبايل: " + data.phone + (data.budget ? "\nالميزانية: " + data.budget : "") + (data.area ? "\nالمنطقة: " + data.area : "");
+    if (note) {
+      note.className = "tc-chat-saved is-err";
+      note.innerHTML = 'حصلت مشكلة وإحنا بنسجّل طلبك. بياناتك عندك — ابعتلنا على واتساب: ';
+      var a = document.createElement("a");
+      a.href = waLink(text);
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = "افتح واتساب";
+      note.appendChild(a);
+    }
+  }
+
+  function armIdle() {
+    clearTimeout(S.idleTimer);
+    S.idleTimer = setTimeout(function () {
+      if (!S.done && !S.posted && S.phone) postLead(true);
+    }, IDLE_MS);
+  }
+
+  /* ---------- conversation ---------- */
+  function openPanel() {
+    S.open = true;
+    panel.hidden = false;
+    fab.setAttribute("aria-expanded", "true");
+    document.body.classList.add("tc-chat-open");
+    if (!S.started) {
+      S.started = true;
+      botSay([
+        "أهلاً بيك. أنا مساعد المستشار العقاري — بساعدك تختار وتفهم الفرق قبل ما تدفع.",
+        "اسمك إيه؟"
+      ], function () { input.focus(); });
+    } else {
+      input.focus();
+    }
+  }
+
+  function closePanel() {
+    S.open = false;
+    panel.hidden = true;
+    fab.setAttribute("aria-expanded", "false");
+    document.body.classList.remove("tc-chat-open");
+  }
+
+  function stepChips() {
+    if (!S.session) return setChips([]);
+    var a = S.session.answers;
+    if (S.session.step === "budget" || (a.budgetFrom == null && !a.budgetVague)) {
+      return setChips(["2 مليون", "3 مليون", "5 مليون", "مش متأكد"]);
+    }
+    if (!a.payMethod) return setChips(["كاش", "تقسيط", "تقسيط ومقدم 500 ألف"]);
+    if (a.timingMonths == null) return setChips(["دلوقتي", "خلال 3 شهور", "بعد سنة", "لسه بدري"]);
+    setChips([]);
+  }
+
+  function runEngine(text) {
+    var out = E.respond(S.session, text);
+    armIdle();
+    botSay(out.messages, function () {
+      var st = S.session.status;
+      if (st === "qualified" || st === "handoff" || st === "nurture" || st === "lost") {
+        S.done = true;
+        setChips([]);
+        finish();
+      } else {
+        stepChips();
+      }
+    });
+  }
+
+  function finish() {
+    clearTimeout(S.idleTimer);
+    if (!document.getElementById("tcSaved")) {
+      var p = document.createElement("p");
+      p.id = "tcSaved";
+      p.className = "tc-chat-saved";
+      p.textContent = "بنسجّل طلبك…";
+      form.insertAdjacentElement("afterend", p);
+    }
+    postLead(false);
+    input.disabled = true;
+    var btn = form.querySelector("button");
+    if (btn) btn.disabled = true;
+  }
+
+  function send(raw) {
+    var text = String(raw || "").trim();
+    if (!text || S.done || S.typing) return;
+    addMsg("client", text);
+    input.value = "";
+
+    if (S.stage === "name") {
+      if (text.replace(/\s+/g, "").length < 3) {
+        S.nameTries++;
+        botSay(S.nameTries > 1 ? "محتاج اسمك عشان المستشار يعرف يكلم مين — اكتب الاسم الأول بس." : "معلش، اكتب اسمك من فضلك.");
+        return;
+      }
+      S.name = text.slice(0, 60);
+      S.stage = "phone";
+      botSay(["تشرفنا يا " + firstName() + ". رقم الموبايل اللي نكلمك عليه؟"], function () { input.focus(); });
+      return;
+    }
+
+    if (S.stage === "phone") {
+      var ph = normPhone(text);
+      if (!PHONE_RE.test(ph)) {
+        S.phoneTries++;
+        if (S.phoneTries > 1) {
+          botSay(["الرقم شكله مش مظبوط. اكتبه كده: 01012345678 — أو كلمنا على واتساب من الزرار تحت."]);
+          setChips(["01012345678"]);
+        } else {
+          botSay(["معلش، محتاج رقم موبايل مصري صحيح (11 رقم) عشان نقدر نكلمك."]);
+        }
+        return;
+      }
+      S.phone = ph;
+      S.stage = "chat";
+      S.session = E.createSession({ id: "", name: S.name, phone: S.phone, source: "site-chat", project: "" });
+      armIdle();
+      botSay(E.start(S.session), function () { stepChips(); input.focus(); });
+      return;
+    }
+
+    runEngine(text);
+  }
+
+  /* ---------- wiring ---------- */
+  form.addEventListener("submit", function (e) { e.preventDefault(); send(input.value); });
+  fab.addEventListener("click", function () { S.open ? closePanel() : openPanel(); });
+  closeBtn.addEventListener("click", closePanel);
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && S.open) closePanel();
+  });
+  /* open from any link on the page marked data-chat */
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-chat]");
+    if (t) { e.preventDefault(); if (!S.open) openPanel(); }
+  });
+})();
