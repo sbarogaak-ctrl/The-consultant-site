@@ -120,6 +120,52 @@
     return v;
   }
 
+  /* العربي: توحيد الهمزات والياء والتاء المربوطة قبل أي مطابقة */
+  function normAr(t) {
+    return String(t || "")
+      .replace(/[أإآٱ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه")
+      .replace(/[\u064B-\u0652\u0670\u0640]/g, "")
+      .replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
+  /* كلام مش اسم: سؤال، أرقام، أو كلام عن العقار */
+  var NOT_NAME = /(بكام|كام|سعر|اسعار|اسأل|اسال|استفسار|تفاصيل|مش فاهم|مش فاهمه|مش عارف|مش عارفه|مين|ازاي|إزاي|امتي|إمتي|ليه|ليه|عايز اعرف|عايزه اعرف|محتاج اعرف|محتاجه اعرف|وحدات|مشروع|شقه|شاليه|تقسيط|كاش|مقدم|ميزانيه|ميزانية|مساعده|مساعدة|سلام عليكم|السلام عليكم)/;
+
+  function looksLikeName(raw) {
+    var t = String(raw || "").trim();
+    if (t.length < 3 || t.length > 60) return false;
+    if (/[?؟]/.test(t)) return false;
+    var letters = (t.match(/[A-Za-z\u0621-\u064A]/g) || []).length;
+    var digits = (t.match(/[0-9]/g) || []).length;
+    if (letters < 3 || digits > 2) return false;
+    if (NOT_NAME.test(normAr(t))) return false;
+    var words = t.split(/\s+/).filter(Boolean);
+    if (words.length > 6) return false;
+    /* لازم يكون فيه حرف متحرك واحد على الأقل مش مكرر (مش "هههههه") */
+    if (!/[A-Za-z\u0621-\u064A]/.test(t.replace(/(.)\1{2,}/g, "$1"))) return false;
+    /* حروف لاتينية بلا متحرك أو 4 سواكن ورا بعض = كلام عشوائي */
+    var latin = t.replace(/[^A-Za-z]/g, "");
+    if (latin.length) {
+      if (!/[aeiouyAEIOUY]/.test(latin)) return false;
+      if (/[bcdfghjklmnpqrstvwxzBCDFGHJKLMNPQRSTVWXZ]{4,}/.test(latin)) return false;
+    }
+    return true;
+  }
+
+  /* بيرجع سبب الرفض أو null لو الرقم سليم */
+  function phoneProblem(raw) {
+    var s = String(raw || "");
+    var hasLetters = /[A-Za-z\u0621-\u064A]/.test(s);
+    var v = normPhone(s);                      /* +20 / 0020 / 20 اتشالوا هنا */
+    var digits = v.replace(/\D/g, "");
+    if (!digits.length) return hasLetters ? "letters" : "no_digits";
+    if (hasLetters) return "letters";
+    if (digits.length < 11) return "short";
+    if (digits.length > 11) return "long";
+    if (!/^01[0125][0-9]{8}$/.test(v)) return "prefix";
+    return null;
+  }
+
   function firstName() { return (S.name || "").split(/\s+/)[0]; }
 
   function waLink(text) {
@@ -141,6 +187,7 @@
     if (a.areas && a.areas.length) bits.push("مناطق: " + a.areas.join("، "));
     if (c) bits.push("التقييم: " + c.label + (c.priority ? " · " + c.priority : ""));
     if (S.session && S.session.handoff) bits.push("تدخل: " + S.session.handoff.reason);
+    if (!S.phone) bits.push("من غير رقم موبايل" + (S.phoneSkipped ? " — كتب: " + S.phoneSkipped : ""));
     if (partial) bits.push("لم يكمل الأسئلة");
     return {
       name: S.name,
@@ -155,7 +202,7 @@
   }
 
   function postLead(partial) {
-    if (S.posted || !S.name || !S.phone) return;
+    if (S.posted || (!S.name && !S.phone)) return;
     S.posted = true;
     var data = leadPayload(partial);
     var endpoint = CFG.crm && CFG.crm.endpoint;
@@ -173,7 +220,12 @@
       if (!res.ok) throw new Error("HTTP " + res.status);
       S.saved = true;
       var note = document.getElementById("tcSaved");
-      if (note) { note.textContent = "طلبك وصلنا. المستشار هيكلمك على " + S.phone + " في ساعات العمل (11 ص - 7 م)."; note.className = "tc-chat-saved is-ok"; }
+      if (note) {
+        note.textContent = S.phone
+          ? "طلبك وصلنا. المستشار هيكلمك على " + S.phone + " في ساعات العمل (11 ص - 7 م)."
+          : "طلبك وصلنا. المستشار هيتواصل معاك هنا في ساعات العمل (11 ص - 7 م).";
+        note.className = "tc-chat-saved is-ok";
+      }
     }).catch(function () {
       clearTimeout(timer);
       leadFailed(data);
@@ -198,7 +250,7 @@
   function armIdle() {
     clearTimeout(S.idleTimer);
     S.idleTimer = setTimeout(function () {
-      if (!S.done && !S.posted && S.phone) postLead(true);
+      if (!S.done && !S.posted && (S.phone || S.name)) postLead(true);
     }, IDLE_MS);
   }
 
@@ -274,35 +326,66 @@
     input.value = "";
 
     if (S.stage === "name") {
-      if (text.replace(/\s+/g, "").length < 3) {
-        S.nameTries++;
-        botSay(S.nameTries > 1 ? "محتاج اسمك عشان المستشار يعرف يكلم مين — اكتب الاسم الأول بس." : "معلش، اكتب اسمك من فضلك.");
+      if (looksLikeName(text)) {
+        S.name = text.replace(/\s+/g, " ").trim().slice(0, 60);
+        S.stage = "phone";
+        botSay(["تشرفنا يا " + firstName() + ". رقم الموبايل اللي نكلمك عليه؟"], function () { input.focus(); });
         return;
       }
-      S.name = text.slice(0, 60);
-      S.stage = "phone";
-      botSay(["تشرفنا يا " + firstName() + ". رقم الموبايل اللي نكلمك عليه؟"], function () { input.focus(); });
+      S.nameTries++;
+      /* رد مش اسم: لو سؤال، بنطمّنه إننا هنجاوب، وبنسأل الاسم تاني — وبعد مرتين بنكمّل */
+      if (S.nameTries >= 2) {
+        S.name = "";
+        S.stage = "phone";
+        botSay(["مفيش مشكلة، نكمّل من غير الاسم. رقم الموبايل اللي نكلمك عليه؟"], function () { input.focus(); });
+        return;
+      }
+      var asked = /[?؟]/.test(text) || NOT_NAME.test(normAr(text));
+      botSay([asked
+        ? "هجاوبك على أي سؤال بعد سؤالين صغيرين. بس محتاج اسمك الأول — تكتبه إزاي؟"
+        : "معلش، ممكن تكتب اسمك؟ (الاسم الأول كفاية)"]);
       return;
     }
 
     if (S.stage === "phone") {
-      var ph = normPhone(text);
-      if (!PHONE_RE.test(ph)) {
+      var problem = phoneProblem(text);
+      if (problem) {
         S.phoneTries++;
-        if (S.phoneTries > 1) {
-          botSay(["الرقم شكله مش مظبوط. اكتبه كده: 01012345678 — أو كلمنا على واتساب من الزرار تحت."]);
-          setChips(["01012345678"]);
-        } else {
-          botSay(["معلش، محتاج رقم موبايل مصري صحيح (11 رقم) عشان نقدر نكلمك."]);
+        var hint = {
+          no_digits: "الرقم بيتكوّن من أرقام بس — اكتبه كده: 01012345678",
+          letters: "الرقم بيتكوّن من أرقام بس من غير حروف — اكتبه كده: 01012345678",
+          short: "ناقص أرقام: الرقم المصري 11 رقم — اكتبه كده: 01012345678",
+          long: "الرقم أطول من 11 رقم — اكتبه من غير كود الدولة: 01012345678",
+          prefix: "الرقم لازم يبدأ بـ01 (010 أو 011 أو 012 أو 015) — مثال: 01012345678",
+          bad: "شكل الرقم مش مظبوط — مثال: 01012345678"
+        }[problem];
+        if (S.phoneTries >= 2) {
+          /* العميل مايتعلقش: بنكمّل ونبعت الليد من غير رقم */
+          S.phone = "";
+          S.phoneSkipped = String(text).slice(0, 40);
+          S.stage = "chat";
+          S.session = E.createSession({ id: "", name: S.name, phone: "", source: "site-chat", project: "" });
+          armIdle();
+          botSay(["تمام، نكمّل عادي. " + hint + " لو حبيت تضيفه في أي وقت اكتبه وأنا أسجله."], function () { input.focus(); });
+          botSay(E.start(S.session), function () { stepChips(); input.focus(); });
+          return;
         }
+        botSay([hint + " — جرّب تاني، أو اكتبه على واتساب من الزرار تحت."]);
+        setChips(["01012345678"]);
         return;
       }
-      S.phone = ph;
+      S.phone = normPhone(text);
       S.stage = "chat";
       S.session = E.createSession({ id: "", name: S.name, phone: S.phone, source: "site-chat", project: "" });
       armIdle();
       botSay(E.start(S.session), function () { stepChips(); input.focus(); });
       return;
+    }
+
+    /* لو النمرة ناقصة والعميل كتبها في وسط الكلام، بنسجّلها */
+    if (!S.phone) {
+      var maybe = phoneProblem(text) === null ? normPhone(text) : "";
+      if (maybe) { S.phone = maybe; botSay(["سجلت رقمك: " + maybe + "."], function () { input.focus(); }); }
     }
 
     runEngine(text);
